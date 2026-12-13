@@ -1,1 +1,33 @@
+# --- Python / tooling -------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
 venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# --- Secrets (never commit) --------------------------------------------------
+.env
+.env.*
+.streamlit/secrets.toml
+
+# --- Runtime artefacts (vector cache, SQLite, metrics, logs) -----------------
+data/runtime/
+*.log
+
+# --- Eval outputs ------------------------------------------------------------
+eval-reports/
+
+# --- Editors / OS ------------------------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

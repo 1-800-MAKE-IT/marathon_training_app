@@ -1,0 +1,117 @@
+# =============================================================================
+# marathon-coach: evidence-based marathon coach (agentic RAG, FastAPI + Streamlit)
+# =============================================================================
+# Single source of truth for dependencies and tool configuration. Managed by uv:
+#   uv sync                  install runtime + dev dependencies into .venv
+#   uv run pytest            run the test suite
+#   uv export ...            regenerate requirements.txt for Streamlit Community Cloud
+# Architecture and layer rules: docs/architecture.md
+# =============================================================================
+
+[project]
+name = "marathon-coach"
+version = "0.1.0"
+description = "Evidence-based marathon coach: multi-agent RAG over sports-science research, served by FastAPI with a Streamlit frontend."
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "click>=8.5.1",
+    "fastapi>=0.168.0",
+    "httpx>=0.29.0",
+    "jinja2>=3.1.6",
+    "langchain>=1.6.0",
+    "langchain-openai>=1.8.9",
+    "langchain-text-splitters>=1.2.0",
+    "langgraph>=1.3.3",
+    "numpy>=2.5.5",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "pypdf>=7.3.1",
+    "pyyaml>=6.0.2",
+    "streamlit>=1.68.0",
+    "uvicorn>=0.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
+    "types-pyyaml>=6.0.12",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14"]
+build-backend = "uv_build"
+
+# -----------------------------------------------------------------------------
+# Ruff: linting + formatting
+# -----------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+# Legacy PoC files are deleted on Day 6 of docs/refactor-plan.md; until then they
+# are excluded. Markdown is excluded because its code blocks are illustrative
+# contract signatures, not runnable code.
+extend-exclude = ["Home.py", "pages", "scripts", "*.md"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "B",    # bugbear
+    "UP",   # pyupgrade
+    "N",    # pep8 naming
+    "SIM",  # simplifications
+    "C4",   # comprehensions
+    "PTH",  # prefer pathlib
+    "RUF",  # ruff-specific
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["marathon_coach", "tests"]
+
+# -----------------------------------------------------------------------------
+# Mypy: strict on production code, relaxed annotations in tests
+# -----------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# -----------------------------------------------------------------------------
+# Pytest + coverage
+# -----------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["--strict-markers", "--strict-config", "--import-mode=importlib", "-ra"]
+markers = [
+    "live: calls real external services; skipped unless OPENAI_API_KEY is set",
+]
+
+[tool.coverage.run]
+source = ["marathon_coach"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

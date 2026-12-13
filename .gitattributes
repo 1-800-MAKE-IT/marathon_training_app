@@ -1,0 +1,7 @@
+# Normalise line endings to LF in the repository regardless of contributor OS.
+# Shell hooks (.githooks/*) must be LF to run under Git Bash and CI runners.
+* text=auto eol=lf
+
+*.jpg binary
+*.png binary
+*.pdf binary
