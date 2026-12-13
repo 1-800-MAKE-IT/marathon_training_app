@@ -23,6 +23,9 @@ htmlcov/
 data/runtime/
 *.log
 
+# --- Durable execution scratchpads (local working state; see refactor-plan §6) -
+.scratch/
+
 # --- Eval outputs ------------------------------------------------------------
 eval-reports/
 

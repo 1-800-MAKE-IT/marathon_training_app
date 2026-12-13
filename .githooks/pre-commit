@@ -1,0 +1,46 @@
+#!/bin/sh
+# =============================================================================
+# pre-commit: record prompt versions
+# =============================================================================
+# Contract
+# --------
+# Runs before every commit and hands over to Python:
+#
+#     uv run --no-sync python -m marathon_coach.utils.prompts.versioning hook
+#
+# The "hook" command versions what is being committed (git's index, including
+# the temporary index of "git commit <pathspec>"), not the working tree: it
+# checks the staged files of every "prompts" directory under src/ out into a
+# temporary directory, bumps the version of every root prompt whose content
+# changed (continuing the numbering of HEAD, and of MERGE_HEAD when this
+# commit finishes a merge), writes each prompt_versions.json back to the
+# working tree and "git add"s every one of them. Untracked drafts and unstaged
+# edits are never read, so they can neither block a commit nor leak into it.
+#
+# * uv not on PATH          -> commit aborted with a message saying so.
+# * invalid staged prompt   -> commit aborted; Python names the file and line.
+# * invalid staged manifest -> commit aborted; Python says how to rebuild it.
+# * invalid HEAD manifest   -> a warning; numbering continues without it.
+# * git failure             -> commit aborted; Python shows git's error.
+# * nothing changed         -> the manifests are re-staged as they are (a no-op).
+#
+# Automatic merge commits are guarded by .githooks/pre-merge-commit instead.
+#
+# All logic lives in Python on purpose: this script parses no output, so
+# nothing here depends on the platform's line endings or quoting rules.
+#
+# Enable once per clone:   git config core.hooksPath .githooks
+#
+# Portability: POSIX sh only (no bashisms), LF line endings; runs under Git for
+# Windows' sh and on Linux. Git runs hooks from the top of the working tree.
+# =============================================================================
+
+set -eu
+
+if ! command -v uv >/dev/null 2>&1; then
+    echo "pre-commit: 'uv' was not found on PATH, so prompt versions cannot be recorded; commit aborted." >&2
+    echo "pre-commit: install uv (https://docs.astral.sh/uv/), run 'uv sync' in the repository, then commit again." >&2
+    exit 1
+fi
+
+exec uv run --no-sync python -m marathon_coach.utils.prompts.versioning hook

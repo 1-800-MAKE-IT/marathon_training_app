@@ -175,7 +175,13 @@ describing its contract.
 #### `utils/schemas/` — shared boundary contracts
 
 All boundary models inherit `StrictModel`. This is data-shape inheritance from pydantic,
-not behavioural inheritance.
+not behavioural inheritance. Sequence fields are `tuple[X, ...]`, not lists, so frozen
+models can't have their sequences mutated into an invalid state. Mapping fields stay
+shallow and are read-only by convention. Strict mode is unsupported; always use lax
+mode. They are
+still JSON arrays on the wire. Optional free text uses the shared `OptionalText` type,
+which turns empty strings into `None`. Computed fields are ignored on input and
+recomputed. The tables below write sequences as `list[...]` for readability.
 
 ```python
 class StrictModel(BaseModel):          # utils/schemas/base.py
@@ -189,7 +195,7 @@ ThreadId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{8,64}$")]
 |---|---|
 | `usage.py` | `TokenUsage{input_tokens, output_tokens, total_tokens}` (non-negative; total must equal the sum); `TokenUsage.zero()`, `TokenUsage.combine(other)` |
 | `chat.py` | `ChatRole = Literal["user", "assistant"]`; `ChatTurn{role, content}`; `ChatRequest{thread_id, message (1..4000 chars)}`; `Citation{document_id, title, url, chunk_id, quote (≤500 chars)}`; `GuardrailFlag(StrEnum)`; `ChatStatus = Literal["answered", "refused"]`; `ChatResponse{request_id, thread_id, status, answer, citations, safety_note, guardrail_flags, usage, latency_ms, prompt_versions: dict[str, str]}`; `ThreadTranscript{thread_id, turns: list[ChatTurn]}` |
-| `training.py` | `PerformanceDetails{activity_date, distance_km (0<d≤500), duration_seconds (0<s≤7 days), perceived_effort (1..10, optional), conditions, injuries, notes (bounded optional strings)}` with computed `pace_seconds_per_km`; `PerformanceRecord{entry_id, user_id, created_at, details: PerformanceDetails}` (composition, not inheritance); `PerformanceList{entries}` |
+| `training.py` | `PerformanceDetails{activity_date, distance_km (0.01≤d≤500), duration_seconds (0<s≤7 days), perceived_effort (1..10, optional), conditions, injuries, notes (bounded optional strings)}` with computed `pace_seconds_per_km`; `PerformanceRecord{entry_id, user_id, created_at, details: PerformanceDetails}` (composition, not inheritance); `PerformanceList{entries}` |
 | `system.py` | `HealthStatus{status: Literal["ok","degraded"], version, knowledge_base_ready, document_count, chunk_count}`; `ToolStats{calls, failures, failure_rate}`; `MetricsSnapshot{session_id, started_at, uptime_seconds, requests_total, requests_failed, llm_calls, token_usage: TokenUsage, tool_calls, tool_failures, tool_failure_rate, per_tool: dict[str, ToolStats], guardrail_triggers: dict[str, int], latency_ms_p50, latency_ms_p95}`; `ErrorResponse{error_code, message, request_id}` |
 
 `GuardrailFlag` values: `input_too_long`, `empty_input`, `prompt_injection_suspected`,
@@ -216,7 +222,7 @@ on a missing file, invalid YAML or validation failure. It never reads secrets.
 
 | Module | Contract |
 |---|---|
-| `logging_setup.py` | `LoggingConfig{level, json_format: bool, log_directory: Path \| None, file_name}`; `configure_logging(config: LoggingConfig) -> None` (idempotent; console handler plus an optional rotating file handler; JSON formatter emits `timestamp, level, logger, message, request_id` plus extras). `request_id_context: ContextVar[str \| None]`; `bind_request_id(request_id) -> Token` / `reset_request_id(token)`. A logging filter injects the current request id into every record. |
+| `logging_setup.py` | `LoggingConfig{level, json_format: bool, log_directory: Path \| None, file_name, max_bytes, backup_count, logger_levels: dict[str, LogLevel]}` (default quiets `httpx`, `httpcore` and `openai` to WARNING); `configure_logging(config: LoggingConfig) -> None` (idempotent; console handler plus an optional rotating file handler; JSON formatter emits `timestamp, level, logger, message, request_id` plus extras). `request_id_context: ContextVar[str \| None]`; `bind_request_id(request_id) -> Token` / `reset_request_id(token)`. A logging filter injects the current request id into every record. |
 | `metrics.py` | `MetricsRegistry(clock: Callable[[], float] = time.monotonic, latency_window: int = 1000)`, thread-safe. `record_request(succeeded: bool, latency_ms: float)`, `record_llm_call(usage: TokenUsage)`, `record_tool_call(tool_name: str, succeeded: bool)`, `record_guardrail(flag: str)`, `snapshot() -> MetricsSnapshot`, `session_id: str` (uuid4 hex) |
 | `callbacks.py` | `MetricsCallbackHandler(BaseCallbackHandler)` built with a `MetricsRegistry`. It records LLM token usage (from `AIMessage.usage_metadata`, falling back to `llm_output["token_usage"]`), tool calls, and tool errors keyed by `run_id`. It also accumulates `usage: TokenUsage` for its own lifetime, so you create one per request to get per-request usage. Thread-safe. |
 | `session_recorder.py` | `MetricsSessionRecorder(registry, output_path: Path, wall_clock: Clock)`. `start()` appends a `session_start` JSON line and registers an `atexit` fallback. `end()` appends `session_end` with the final snapshot; it is idempotent and safe to call from both FastAPI shutdown and `atexit`. Records are `MetricsSessionRecord{event, session_id, recorded_at, snapshot}`. It creates parent directories itself. |
@@ -241,13 +247,48 @@ inputs: [today, canary_token]
 
 | Module | Contract |
 |---|---|
-| `frontmatter.py` | `PromptMetadata{name, description, inputs: list[str]}`; `split_frontmatter(source: str) -> tuple[PromptMetadata \| None, str]`. Fragments may omit frontmatter; root prompts must have it. |
+| `errors.py` | `PromptError` (base), `PromptFormatError` (a malformed template, frontmatter, include, encoding or cycle), `PromptManifestError` (a `PromptFormatError` subclass: an invalid `prompt_versions.json`), `PromptNotFoundError`, `PromptRenderError`. Callers only ever need `except PromptError`. |
+| `templates.py` | The single template reader used by the Jinja loader, metadata loading and fingerprinting. It resolves names with Jinja's own `split_template_path`, drops a BOM, normalises CRLF→LF, and turns undecodable files into `PromptFormatError`. Also provides `list_root_prompt_names(prompts_dir)` and `read_root_prompt(prompts_dir, name)`, the one root-prompt rule (frontmatter present, `name` equals the file stem) shared by the library and versioning. |
+| `git_index.py` | Thin typed wrapper over the `git` CLI with no prompt knowledge (callers choose the paths): `find_repository_root(start)` (`git rev-parse --show-toplevel`); `list_index_files(root)` (`git ls-files -z`); `checkout_index_files(root, paths, destination)` writes the **index's** copies of the given paths under `destination` (`git checkout-index -z --stdin --prefix=`); `read_committed_file(root, path, revision="HEAD")` returns a blob, or `None` if the revision or path does not exist (`git rev-parse --verify --quiet`, `git cat-file blob`); `stage_files(root, paths)` (`git add` with literal pathspecs). It inherits the environment, so `GIT_INDEX_FILE` is respected, and raises `GitCommandError` on failure. |
+| `frontmatter.py` | `PromptMetadata{name, description, inputs: list[str]}` (inputs may not use names Jinja binds itself: `self`, `loop`, `super`, `caller`, `varargs`, `kwargs`, `true`, `false`, `none`); `split_frontmatter(source: str) -> tuple[PromptMetadata \| None, str]`. Fragments may omit frontmatter; root prompts must have it. |
 | `library.py` | `PromptLibrary(prompts_dir: Path)`, which uses a Jinja `Environment` with `StrictUndefined`, no autoescape, and a loader that strips frontmatter. `render(name: str, **variables) -> RenderedPrompt`. Rendering validates that `variables` exactly match the declared `inputs`, with no missing and no extra keys; violations raise `PromptRenderError`. `RenderedPrompt{name, text, version: int, fingerprint: str, version_label: str}`, where `version_label` looks like `"coach_system@v3"`, with a `+dirty` suffix if the on-disk fingerprint differs from the recorded one. `list_prompts() -> list[PromptMetadata]`. |
-| `versioning.py` | A root prompt's fingerprint is the sha256 of its source plus the sources of every template it includes, transitively (`jinja2.meta.find_referenced_templates`). `PromptVersionManifest` is a JSON object in `<prompts_dir>/prompt_versions.json` mapping `name -> {version, fingerprint, recorded_at}`. `record_versions(prompts_dir, clock) -> list[PromptVersionChange]` bumps `version` for every prompt whose fingerprint changed, adds new prompts at v1, drops deleted prompts, and rewrites the manifest deterministically (sorted keys, trailing newline). `check_versions(prompts_dir) -> list[str]` returns the names that are out of date. CLI: `python -m marathon_coach.utils.prompts.versioning record\|check [--root src]` discovers every directory named `prompts` under `--root`. |
+| `versioning.py` | A root prompt's fingerprint is the sha256 of its source plus the sources of every template it includes, transitively (`jinja2.meta.find_referenced_templates`). `PromptVersionManifest` is a JSON object in `<prompts_dir>/prompt_versions.json` mapping `name -> {version, fingerprint, recorded_at}`. `record_versions(prompts_dir, clock) -> list[PromptVersionChange]` bumps `version` for every prompt whose fingerprint changed, adds new prompts at v1, drops deleted prompts, and rewrites the manifest deterministically (sorted keys, trailing newline). `check_versions(prompts_dir) -> list[str]` returns the names that are out of date. Include cycles raise `PromptFormatError("include cycle: a -> b -> a")`. CLI:
+`python -m marathon_coach.utils.prompts.versioning record\|check\|hook\|merge-hook [--root src]`.
+`record` and `check` are working-tree tools; they discover every directory named
+`prompts` under `--root`, including `--root` itself. |
 
-`.githooks/pre-commit` runs `uv run python -m marathon_coach.utils.prompts.versioning record`
-and `git add`s the changed manifests. That way every commit that changes a prompt also
-records its new version. Enable the hook with `git config core.hooksPath .githooks`. A
+`.githooks/pre-commit` checks that `uv` is on PATH, then runs
+`exec uv run --no-sync python -m marathon_coach.utils.prompts.versioning hook`. The `hook`
+command does everything in Python:
+1. Snapshot the index's prompt files (`git_index.py`).
+2. Plan new manifests for **every** prompts dir in memory, against the reference
+   manifests: staged, `HEAD:<manifest>`, and `MERGE_HEAD:<manifest>` during a merge.
+   A prompt whose fingerprint is unchanged keeps its entry only when that cannot reuse a
+   number; otherwise it gets the maximum reference version + 1. The exact rule is
+   `next_manifest`, documented normatively in `versioning.py` and shared with `record`.
+   If any dir fails, abort before writing anything. An unparseable committed manifest
+   gives no baseline and only produces a warning; an unparseable staged one aborts the
+   commit.
+3. Write each manifest back to the working tree in canonical form.
+4. `git add` every managed manifest.
+
+`.githooks/pre-merge-commit` runs `versioning merge-hook`, which checks and writes
+nothing. Git has already written an automatic merge's tree when that hook runs, so it
+can't record anything. If a manifest is stale, it exits 1, git leaves the merge in
+progress, and `git commit` then records the versions through `pre-commit` with HEAD and
+MERGE_HEAD as baselines. Known limits,
+documented in `versioning.py`:
+- a prompt that is deleted and later re-added restarts at v1;
+- parallel branches number independently;
+- git runs no pre-commit hook during `rebase --continue`.
+
+CI's `check` catches any manifest that drifts from its prompts. To keep provenance unambiguous anyway, every reported prompt
+version carries the content fingerprint. `ChatResponse.prompt_versions` and eval
+reports use the form `"v3#<first 12 hex of fingerprint>"` (Day 5 / Day 7).
+
+So the commit records the versions of exactly what is being committed. Untracked drafts
+can neither block nor pollute a commit, and nothing is parsed from stdout, which avoids
+the Windows CRLF problem. Enable the hook with `git config core.hooksPath .githooks`. A
 test (`check_versions` must return nothing) catches commits made without the hook.
 
 #### `utils/security.py`, `utils/text.py`, `utils/clock.py`
@@ -266,7 +307,8 @@ test (`check_versions` must return nothing) catches commits made without the hoo
 #### Settings — `backend/settings.py` + `backend/config.yaml`
 
 `BackendConfig` (pydantic, validated from YAML) has nested sections: `models`
-(`chat_model`, `embedding_model`, `temperature`), `paths` (`corpus_file`, `index_cache_dir`,
+(`chat_model`, `embedding_model`, `temperature`, `openai_base_url: HttpUrl | None`,
+`request_timeout_seconds`, `max_retries`), `paths` (`corpus_file`, `index_cache_dir`,
 `database_file`), `retrieval` (`chunk_size`, `chunk_overlap`, `top_k`, `min_relevance`),
 `agents` (`research_recursion_limit: 10`, `coach_recursion_limit`, `max_tool_calls_per_turn`),
 `memory` (`max_history_messages`), `guardrails` (`max_input_chars`, `max_answer_chars`,
@@ -410,7 +452,10 @@ trusts the `user_id` from any caller holding `BACKEND_API_KEY` (service-to-servi
 ### 5.4 `launcher` and entrypoint
 
 `launcher.start_embedded_backend(host, port, startup_timeout_seconds) -> str` starts
-`uvicorn.Server(create_app())` in a daemon thread. It is idempotent per process (behind a
+`uvicorn.Server(create_app())` in a daemon thread. Uvicorn is always configured with
+`log_config=None`. Its default logging config sets `propagate: false` on the `uvicorn.*`
+loggers, which would bypass our JSON formatter and request ids. The same rule applies
+wherever the backend is started with uvicorn. It is idempotent per process (behind a
 lock), polls `/v1/health` until it answers, and returns the base URL. It raises
 `EmbeddedBackendError` on timeout. `streamlit_app.py` caches it with `st.cache_resource`,
 then calls `frontend.app.run_app`.
@@ -441,7 +486,12 @@ so a change in quality can be traced to a prompt version.
 
 **Observability.**
 - Logs: structured stdlib logging, JSON in production, with request-id correlation through
-  a `ContextVar`.
+  a `ContextVar`. Logging is configured **exactly once per process** by the composition
+  root. Standalone backend: the FastAPI lifespan. Embedded mode: `streamlit_app.py`,
+  through `st.cache_resource`, before the launcher starts the backend. In embedded mode
+  the backend lifespan must not reconfigure with a different config; repeat calls with
+  the same config are no-ops. Reconfiguring at runtime with a changed config is
+  unsupported (see the Windows note in `logging_setup.py`).
 - Metrics: one `MetricsRegistry` per process, fed by `MetricsCallbackHandler` (tokens,
   LLM calls, tool calls and failures) and by the API middleware (requests, latency).
   Exposed at `/v1/metrics`, written as JSONL at session start and end, and shown on the
@@ -460,14 +510,68 @@ restart, by design.
 **Errors.** Each layer defines narrow exception types. Errors are caught only where they
 can be handled meaningfully, and the API turns them into `ErrorResponse`. No bare `except`.
 
-**Testing.**
-- Fakes over mocks: `tests/support/` provides a scripted tool-calling chat model,
-  `DeterministicFakeEmbedding`, an in-memory training log and a fake `BackendClient`.
+**Testing.** See §7 for the full strategy.
+- Mock as little as possible. The only thing replaced is the remote OpenAI service.
 - Unit tests per module.
-- Integration tests: agents with the scripted model, the API via `TestClient`, and the
-  frontend via `streamlit.testing.v1.AppTest`.
-- e2e: real uvicorn on a free port, called through `BackendClient`.
+- Integration and e2e tests run the real stack against a local OpenAI-compatible fake
+  server.
 - Live tests are marked `live` and skipped unless `OPENAI_API_KEY` is set.
+
+## 7. Testing strategy: realistic integration, minimal mocking
+
+The goal is to test as much real code as possible without network access to OpenAI.
+
+**The one substitution: an OpenAI-compatible fake server** (`tests/support/fake_openai/`).
+- A small FastAPI app served by real uvicorn on a free localhost port. It speaks the
+  OpenAI wire protocol that the installed `openai` SDK and `langchain-openai` actually
+  send: chat completions with `tools`/`tool_choice`, structured-output tool calls,
+  `usage` blocks, and `/v1/embeddings`. Verify the protocol against the installed SDK
+  source; if `ChatOpenAI` defaults to the Responses API, pin `use_responses_api=False` in
+  our model construction or implement that endpoint too.
+- The production code reaches it through `BackendConfig.models.openai_base_url`
+  (`HttpUrl | None`, default `None` = api.openai.com). The same setting serves proxies and
+  Azure-style gateways in production. No test-only branches exist in production code.
+- **Embeddings:** deterministic feature-hashing bag-of-words vectors (normalised term
+  counts over word unigrams and bigrams). Lexically related queries really do retrieve the
+  relevant chunks of the real corpus, so retrieval assertions are meaningful.
+- **Chat policy:** a deterministic, rule-based "simulated LLM" that reads the actual
+  request (messages, available tools, tool results) and behaves like a well-behaved
+  model:
+  - it calls `search_research_corpus` with the question;
+  - it reads the chunk ids and text that our real tools returned;
+  - it emits the structured `ResearchReport` / `CoachReply` tool call citing those real ids;
+  - it declines off-topic questions.
+
+  Tests can swap in **adversarial policies**: hallucinated chunk ids, an endless search
+  loop (hits the recursion limit of 10), canary leakage, malformed structured output,
+  HTTP 429/500 errors, and slow responses that trip timeouts.
+- **Request journal:** the server records every request body, so tests assert on what
+  actually crossed the wire. Examples: a redacted email never reaches the model; system
+  prompts carry the rendered prompt version; untrusted chunks arrive delimited; the
+  subagent stops after its step limit.
+
+**Everything else is real** in integration and e2e tests:
+- the committed corpus JSONL, real chunking, `InMemoryVectorStore` and its cache files;
+- the packaged YAML configs and Jinja prompts;
+- LangGraph graphs with `InMemorySaver`;
+- a SQLite file in `tmp_path`;
+- FastAPI on uvicorn, called through the real `BackendClient` over HTTP;
+- metrics JSONL and log files on disk;
+- the Streamlit app via `AppTest` wired to a real embedded backend, and via
+  `streamlit run` in a browser for gate G4;
+- the evals CLI via `click.testing.CliRunner` against the full stack, with the fake server
+  playing both the system's model and the judge.
+
+**Test layers and markers:**
+- `tests/unit/`: pure, fast; fakes only where a collaborator would cross a process
+  boundary.
+- `tests/integration/` (marker `integration`): real components wired together
+  in-process, plus the fake OpenAI server.
+- `tests/e2e/` (marker `e2e`): real servers on real ports (backend uvicorn, fake OpenAI,
+  optionally Streamlit), driven only through public interfaces.
+- `live`: the real OpenAI API; opt-in.
+
+All of these except `live` run in CI.
 
 **Coding standards.**
 - Every file opens with a long contract docstring.

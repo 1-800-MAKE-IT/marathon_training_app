@@ -1,0 +1,42 @@
+#!/bin/sh
+# =============================================================================
+# pre-merge-commit: refuse automatic merge commits with stale prompt versions
+# =============================================================================
+# Contract
+# --------
+# Runs before "git merge" creates a merge commit on its own (no conflicts to
+# resolve) and hands over to Python:
+#
+#     uv run --no-sync python -m marathon_coach.utils.prompts.versioning merge-hook
+#
+# It cannot record versions the way .githooks/pre-commit does: git has already
+# written the merge commit's tree when this hook runs (files staged here would
+# miss the merge commit) and MERGE_HEAD does not exist yet. So it only checks
+# the merged index:
+#
+# * every prompt_versions.json is current -> exit 0; git commits the merge.
+# * a manifest is stale                   -> exit 1; git stops with the merge
+#   in progress ("Not committing merge; use 'git commit' to complete the
+#   merge."), and "git commit" then runs .githooks/pre-commit, which records
+#   the versions with both HEAD and MERGE_HEAD as numbering baselines.
+# * invalid prompt or manifest            -> exit 2; Python names the file.
+# * uv not on PATH                        -> merge not committed, with a message.
+#
+# Merges with conflicts never reach this hook: "git commit" finishes them
+# through .githooks/pre-commit.
+#
+# Enable once per clone (with pre-commit):   git config core.hooksPath .githooks
+#
+# Portability: POSIX sh only (no bashisms), LF line endings; runs under Git for
+# Windows' sh and on Linux. Git runs hooks from the top of the working tree.
+# =============================================================================
+
+set -eu
+
+if ! command -v uv >/dev/null 2>&1; then
+    echo "pre-merge-commit: 'uv' was not found on PATH, so prompt versions cannot be checked; merge not committed." >&2
+    echo "pre-merge-commit: install uv (https://docs.astral.sh/uv/), run 'uv sync' in the repository, then finish the merge with 'git commit'." >&2
+    exit 1
+fi
+
+exec uv run --no-sync python -m marathon_coach.utils.prompts.versioning merge-hook
