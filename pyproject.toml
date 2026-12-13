@@ -81,7 +81,11 @@ known-first-party = ["marathon_coach", "tests"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-mypy_path = "src"
+# Module names come from paths relative to these bases: src/marathon_coach/... ->
+# marathon_coach.*, tests/... -> tests.* (so the override below applies and test
+# files with the same basename in different folders never collide).
+mypy_path = ["src", "."]
+explicit_package_bases = true
 files = ["src", "tests"]
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
