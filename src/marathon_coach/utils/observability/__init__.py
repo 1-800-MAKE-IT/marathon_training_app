@@ -18,14 +18,27 @@ Modules
                         ``reset_request_id``) and a logging filter stamps it on
                         every record, so all log lines of one request can be
                         correlated.
-
-Planned (built on a later day of the refactor, see ``docs/architecture.md``):
-
 * ``metrics``           ``MetricsRegistry``: thread-safe, in-memory counters for
-                        requests, latency, LLM calls, token usage, tool calls
-                        and guardrail triggers, exposed as a ``MetricsSnapshot``.
+                        requests, latency (nearest-rank p50/p95 over a bounded
+                        window), LLM calls, token usage, tool calls and
+                        failures, and guardrail triggers, exposed as a
+                        consistent ``MetricsSnapshot``; ``session_id`` and
+                        ``started_at`` identify the session. Injected clocks: a
+                        monotonic one for uptime, a wall clock for
+                        ``started_at``. No LangChain import.
 * ``callbacks``         ``MetricsCallbackHandler``: a LangChain callback handler
-                        that feeds token usage and tool calls into a registry.
-* ``session_recorder``  ``MetricsSessionRecorder``: appends ``session_start`` /
-                        ``session_end`` metric snapshots to a JSONL file.
+                        that feeds LLM calls with their token usage, tool
+                        calls and tool failures (raised errors *and* handled
+                        errors returned as ``ToolMessage(status="error")``)
+                        into a registry, and keeps its own per-request
+                        ``usage``. The only module here that imports LangChain.
+* ``session_recorder``  ``MetricsSessionRecorder``: writes a ``session_start``
+                        and a ``session_end`` ``MetricsSessionRecord`` (one JSON
+                        line each) to its own session file,
+                        ``<output_directory>/metrics-<UTC start>-<session_id>.jsonl``,
+                        created exclusively so every file has exactly one
+                        writer. ``start()`` fails loudly with
+                        ``MetricsRecorderError``; ``end()`` is idempotent,
+                        thread-safe and best-effort, and also runs from an
+                        ``atexit`` fallback.
 """
