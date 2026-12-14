@@ -293,13 +293,58 @@ test (`check_versions` must return nothing) catches commits made without the hoo
 
 #### `utils/security.py`, `utils/text.py`, `utils/clock.py`
 
-- `hash_password(password: str) -> str` returns `scrypt$<n>$<r>$<p>$<salt_b64>$<hash_b64>`
-  using stdlib `hashlib.scrypt`. `verify_password(password: str, encoded: str) -> bool` is
-  constant-time and raises `InvalidPasswordHashError` on malformed input.
-  `generate_api_key() -> str`. `constant_time_equals(a: str, b: str) -> bool`.
-  `python -m marathon_coach.utils.security` prompts with `getpass` and prints a hash.
-- `normalise_whitespace(text) -> str`, `truncate(text, max_chars, suffix="…") -> str`,
-  `strip_invisible_characters(text) -> str` (zero-width and control characters, NFKC).
+- `security.py` (stdlib only):
+  - `hash_password(password: str) -> str` returns `scrypt$<n>$<r>$<p>$<salt_b64>$<hash_b64>`
+    (stdlib `hashlib.scrypt`, standard padded base64, 16-byte random salt, 32-byte key).
+    Defaults `DEFAULT_SCRYPT_PARAMETERS` = n 2^16, r 8, p 2. OWASP rates it equivalent
+    to (2^17, 8, 1): the same compute per guess at 64 MiB instead of 128 MiB, which
+    halves the attacker's memory×time cost per guess. We accept that to fit Streamlit
+    Community Cloud's ~1 GB. `maxmem` is always passed: 128 MiB + 1 MiB OpenSSL
+    headroom.
+  - `verify_password(password: str, encoded: str) -> bool` reads n/r/p, salt and key
+    length from `encoded` (old hashes keep verifying) and compares with
+    `hmac.compare_digest`. It raises `InvalidPasswordHashError` (not a `ValueError`) on a
+    malformed hash, before any scrypt work: wrong scheme or field count, non-canonical
+    base64, n/r/p not plain ASCII decimals, n not a power of two or n ≥ 2^(16r),
+    r or p outside 1..16, memory 128·n·r > 128 MiB, work n·r·p > 2^21, salt or key
+    outside 16..64 bytes.
+  - Passwords are NFKC-normalised before hashing (NIST SP 800-63B). One rule function
+    covers empty passwords, passwords over `MAXIMUM_PASSWORD_LENGTH` (1024 characters)
+    and lone surrogates. `hash_password` raises `ValueError` for them. `verify_password`
+    returns `False` for them without any scrypt work, since such a password can never
+    match. It checks the stored hash first, so a corrupt hash still raises.
+  - `generate_api_key() -> str` returns `secrets.token_urlsafe(32)` (256 bits).
+    `constant_time_equals(a: str, b: str) -> bool` is `hmac.compare_digest` on UTF-8 bytes
+    encoded with `surrogatepass`, so it never raises.
+  - `python -m marathon_coach.utils.security` prompts twice with `getpass`, joins UTF-16
+    surrogate pairs (Windows `getpass` returns an emoji as two code units), and prints
+    only the hash. On a mismatch or a rule-breaking password it exits 1 with an `error:`
+    line on stderr and no traceback.
+- `text.py` (stdlib only; every function is idempotent):
+  - `clean_text(text) -> str` is THE function callers use: exactly
+    `normalise_whitespace(strip_invisible_characters(text))`. This is the only correct
+    order, because stripping after normalising can leave double spaces or three
+    newlines.
+  - `normalise_whitespace(text) -> str`: every `str.splitlines` boundary (`\r\n`, `\r`,
+    `\f`, `\v`, U+2028/2029, …) becomes `\n`. Other whitespace runs, NBSP included,
+    become one space. Trailing spaces per line are dropped, 3+ newlines become 2, and
+    the text is stripped.
+  - `truncate(text, max_chars, suffix="…") -> str`: text that fits is returned unchanged.
+    Otherwise the result is ≤ `max_chars` including the suffix, with whitespace before the
+    suffix stripped. `ValueError` if `max_chars < 1` or `max_chars < len(suffix)`.
+  - `strip_invisible_characters(text) -> str` removes the union of:
+    - Unicode's Default_Ignorable_Code_Point set, pinned as a range table from
+      DerivedCoreProperties 15.1 (4,174 code points). It covers zero-width characters,
+      bidi controls, the BOM, the soft hyphen, U+034F, the Hangul fillers, the variation
+      selectors, and the whole block U+E0000–E0FFF, including the TAG "ASCII smuggling"
+      characters;
+    - all `Cf` and all `Cs` (surrogates);
+    - `Cc` controls except the whitespace controls (`\t \n \v \f \r`, `\x1c`–`\x1f`,
+      `\x85`), so that no two words are glued.
+
+    NFKC runs last, line by line, which keeps the function idempotent. The removed set
+    is compiled once into one regex character class, so the strip runs in C at tens of
+    millions of characters/s.
 - `Clock = Callable[[], datetime]`; `utc_now() -> datetime` (timezone-aware).
 
 ### 5.2 `backend`

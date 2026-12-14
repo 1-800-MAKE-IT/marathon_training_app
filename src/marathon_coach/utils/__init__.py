@@ -18,7 +18,12 @@ without importing each other:
                      versioning.
 * ``observability``  logging setup, metrics registry, LangChain callback handler
                      and metrics session recorder.
-* ``security``, ``text``, ``clock``  small, dependency-free helpers.
+* ``security``       scrypt password hashing, API keys, constant-time comparison
+                     (stdlib only; ``python -m`` prints a password hash).
+* ``text``           removal of invisible characters, whitespace normalisation
+                     and truncation; ``clean_text`` is the composed cleaner
+                     callers use (stdlib only).
+* ``clock``          injectable wall clock (stdlib only).
 
 Sub-modules are imported explicitly by consumers; this package re-exports
 nothing so that import costs stay proportional to use.
